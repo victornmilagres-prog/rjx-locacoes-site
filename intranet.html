@@ -5913,6 +5913,7 @@ async function ccSalvarDossieSnapshot(reg){
     if(!box || !box.innerHTML.trim()) return;
     await ccAguardarAnexosCarregados(box);
     const clone = box.cloneNode(true);
+    clone.querySelectorAll('button').forEach(function(b){ b.remove(); });
     const imgs = Array.from(clone.querySelectorAll('img'));
     for(const im of imgs){
       const src = im.getAttribute('src') || '';
