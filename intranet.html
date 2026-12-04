@@ -3809,7 +3809,7 @@ async function carregarSegurosOperacional(){
   html += '<button class="btn btn-primary" id="sg-toggle-btn" onclick="opSegToggleForm()">Adicionar seguro</button>';
   html += '<div id="sg-form-fields" style="display:none;margin-top:16px;">';
   html += '<div class="grid4"><div class="field"><label>Equipamento</label><input id="sg-nome" placeholder="Ex: Endolaser"></div><div class="field"><label>Nº de série</label><input id="sg-serie" placeholder="Ex: PNA23A7598"></div><div class="field"><label>Nº da apólice</label><input id="sg-apolice" placeholder="Ex: 1"></div><div class="field"><label>Corretora</label><input id="sg-corretora" placeholder="Ex: Harlane"></div></div>';
-  html += '<div class="grid4" style="margin-top:12px;"><div class="field"><label>Data (contratação)</label><input type="date" id="sg-data"></div><div class="field"><label>Renovação (próxima)</label><input type="date" id="sg-renovacao"></div><div class="field"><label>Valor</label><input id="sg-valor" placeholder="Ex: 1.703,16"></div><div class="field"><label>Parcela</label><input id="sg-parcela" placeholder="Ex: 243,31"></div></div>';
+  html += '<div class="grid4" style="margin-top:12px;"><div class="field"><label>Data (contratação)</label><input type="date" id="sg-data"></div><div class="field"><label>Renovação (próxima)</label><input type="date" id="sg-renovacao"></div><div class="field"><label>Valor</label><input id="sg-valor" placeholder="Ex: 1.703,16"></div><div class="field"><label>Parcela</label><input id="sg-parcela" placeholder="Ex: 243,31"></div><div class="field"><label>Senha do arquivo da apólice <span style="font-weight:400;color:var(--gray);">(opcional)</span></label><input id="sg-senha" autocomplete="off" placeholder="Se o PDF tiver senha"></div></div>';
   html += '<div style="display:flex;gap:8px;margin-top:16px;"><button class="btn btn-ghost" onclick="opSegToggleForm()">Cancelar</button><button class="btn btn-primary" onclick="opSegAdicionar()">Salvar seguro</button></div>';
   html += '</div></div>';
 html += '<div class="card" style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:13.5px;"><thead><tr>';
@@ -3861,7 +3861,7 @@ function opSegRenderTabela(){
     const editarHtml = '<button title="Editar seguro" onclick="opSegAbrirModalEditar(&quot;' + s.id + '&quot;)" style="background:none;border:1px solid var(--line);color:var(--gray);border-radius:6px;width:26px;height:26px;font-size:13px;cursor:pointer;line-height:1;flex-shrink:0;">⚙️</button>';
     return '<tr><td style="padding:10px 12px;border-bottom:1px solid var(--line);white-space:nowrap;"><b>' + escapeHtml(s.nome) + '</b></td>' +
       '<td style="padding:10px 12px;border-bottom:1px solid var(--line);white-space:nowrap;">' + escapeHtml(s.serie||"—") + '</td>' +
-      '<td style="padding:10px 12px;border-bottom:1px solid var(--line);white-space:nowrap;">' + escapeHtml(s.apolice||"—") + (s.anexo_apolice_url ? ' <a href="' + s.anexo_apolice_url + '" target="_blank" title="Ver apólice" style="text-decoration:underline;">📄</a>' : '') + '</td>' +
+      '<td style="padding:10px 12px;border-bottom:1px solid var(--line);white-space:nowrap;">' + escapeHtml(s.apolice||"—") + (s.anexo_apolice_url ? ' <a href="' + s.anexo_apolice_url + '" target="_blank" title="Ver apólice" onclick="return opSegAbrirApolice(&quot;' + s.id + '&quot;, event)" style="text-decoration:underline;">📄</a>' : '') + '</td>' +
       '<td style="padding:10px 12px;border-bottom:1px solid var(--line);white-space:nowrap;">' + opDataBR(s.data) + '</td>' +
       '<td style="padding:10px 12px;border-bottom:1px solid var(--line);white-space:nowrap;">' + opDataBR(s.renovacao) + '</td>' +
       '<td style="padding:10px 12px;border-bottom:1px solid var(--line);white-space:nowrap;">' + cotar + '</td>' +
@@ -3891,9 +3891,10 @@ async function opSegAdicionar(){
   const data = document.getElementById("sg-data").value;
   const renovacao = document.getElementById("sg-renovacao").value;
   const valor = document.getElementById("sg-valor").value.trim();
-  const parcela = document.getElementById("sg-parcela").value.trim();
+  const parcela = document.getElementById("sg-parcela").value.trim()
+  const senha = document.getElementById("sg-senha") ? document.getElementById("sg-senha").value.trim() : "";
   if(!nome || !data || !renovacao){ toast("Preencha ao menos equipamento, data e renovação."); return; }
-  const r = await sb.from("operacional_seguros").insert({ nome:nome, serie:serie, apolice:apolice, corretora:corretora, data:data, renovacao:renovacao, valor:valor, parcela:parcela, criado_por: currentUsuario.id });
+  const r = await sb.from("operacional_seguros").insert({ nome:nome, serie:serie, apolice:apolice, corretora:corretora, data:data, renovacao:renovacao, valor:valor, parcela:parcela, criado_por: currentUsuario.id, ...(senha ? { senha_apolice: senha } : {}) });
   if(r.error){ toast("Erro: " + r.error.message); return; }
   toast("Seguro adicionado.");
   await carregarSegurosOperacional();
@@ -3924,6 +3925,7 @@ function opSegAbrirModalFinalizar(id){
     '<div class="field" style="margin-bottom:10px;"><label>Renovação (próxima)</label><input type="date" id="sg-f-renovacao" value="' + opSomaMeses(premiacaoIsoHoje(0), 12) + '"></div>' +
     '<div class="field" style="margin-bottom:10px;"><label>Valor</label><input id="sg-f-valor" placeholder="Ex: 1.703,16"></div>' +
     '<div class="field" style="margin-bottom:14px;"><label>Parcela</label><input id="sg-f-parcela" placeholder="Ex: 243,31"></div>' +
+  '<div class="field" style="margin-bottom:14px;"><label>Senha do arquivo da apólice <span style="font-weight:400;color:var(--gray);">(opcional)</span></label><input id="sg-f-senha" autocomplete="off" placeholder="Deixe em branco para manter a atual"></div>' +
     '</div><div class="rjx-modal-foot"><div></div><div class="right-group"><button class="btn btn-ghost" onclick="opFecharModal()">Cancelar</button><button class="btn btn-primary" onclick="opSegConfirmarFinalizar(&quot;' + id + '&quot;)">Salvar renovação</button></div></div></div>';
   document.body.appendChild(overlay);
 }
@@ -3933,15 +3935,37 @@ async function opSegConfirmarFinalizar(id){
   const data = document.getElementById("sg-f-data").value;
   const renovacao = document.getElementById("sg-f-renovacao").value;
   const valor = document.getElementById("sg-f-valor").value.trim();
-  const parcela = document.getElementById("sg-f-parcela").value.trim();
+  const parcela = document.getElementById("sg-f-parcela").value.trim()
+  const senha = document.getElementById("sg-f-senha") ? document.getElementById("sg-f-senha").value.trim() : "";
   if(!corretora || !apolice || !data || !renovacao){ toast("Preencha corretora, apólice, data e renovação."); return; }
   const updates = { corretora:corretora, apolice:apolice, data:data, renovacao:renovacao, status:"normal", atualizado_em: new Date().toISOString() };
   if(valor) updates.valor = valor;
-  if(parcela) updates.parcela = parcela;
+  if(parcela) updates.parcela = parcela
+  if(senha) updates.senha_apolice = senha;
   await sb.from("operacional_seguros").update(updates).eq("id", id);
   opFecharModal();
   toast("Seguro renovado — próxima renovação em " + opDataBR(renovacao) + ".");
   await carregarSegurosOperacional();
+}
+function opSegAbrirApolice(id, ev){
+  // Sem senha: abre direto como sempre. Com senha: mostra a senha (com botao Copiar) antes de abrir o arquivo.
+  const s = (window.__opSeguros || []).find(function(x){ return String(x.id) === String(id); });
+  if(!s || !s.senha_apolice) return true;
+  if(ev && ev.preventDefault) ev.preventDefault();
+  let overlay = document.getElementById("op-modal-overlay");
+  if(overlay) overlay.remove();
+  overlay = document.createElement("div");
+  overlay.id = "op-modal-overlay";
+  overlay.style.cssText = "position:fixed;inset:0;background:rgba(23,19,15,.45);display:flex;align-items:center;justify-content:center;z-index:200;";
+  overlay.innerHTML = '<div class="rjx-modal"><div class="rjx-modal-head"><h3>Apólice — ' + escapeHtml(s.nome) + '</h3><button class="rjx-modal-close" onclick="opFecharModal()">✕</button></div><div class="rjx-modal-body"><p class="cardsub">Este arquivo tem senha. Copie antes de abrir:</p><div style="display:flex;gap:8px;align-items:center;margin-top:10px;"><input id="sg-senha-view" readonly value="' + escapeHtml(s.senha_apolice) + '" style="flex:1;font-family:monospace;font-size:15px;"><button class="btn btn-ghost btn-sm" onclick="opSegCopiarSenha()">Copiar</button></div></div><div class="rjx-modal-foot"><div></div><div class="right-group"><button class="btn btn-ghost" onclick="opFecharModal()">Fechar</button><a class="btn btn-primary" style="text-decoration:none;display:inline-flex;align-items:center;" href="' + escapeHtml(s.anexo_apolice_url || "") + '" target="_blank" rel="noopener" onclick="opFecharModal()">Abrir apólice</a></div></div></div>';
+  document.body.appendChild(overlay);
+  return false;
+}
+async function opSegCopiarSenha(){
+  const inp = document.getElementById("sg-senha-view");
+  if(!inp) return;
+  try { await navigator.clipboard.writeText(inp.value); } catch(e){ inp.select(); document.execCommand("copy"); }
+  toast("Senha copiada.");
 }
 function opSegAbrirModalEditar(id){
   const seg = (window.__opSeguros||[]).find(function(x){ return x.id === id; });
@@ -3959,6 +3983,7 @@ function opSegAbrirModalEditar(id){
     '<div class="field" style="margin-bottom:10px;"><label>Nº da apólice</label><input id="sg-e-apolice" value="' + escapeHtml(seg.apolice||"") + '"></div>' +
     '<div class="field" style="margin-bottom:10px;">' +
     '<div class="field" style="margin-bottom:10px;"><label>Anexo da apólice</label><input type="file" id="sg-e-apolice-input" style="display:none" onchange="opSegUploadApolice(this.files[0])"><div class="filefield ' + (seg.anexo_apolice_url?'attached':'') + '" id="sg-e-apolice-box" onclick="document.getElementById(&quot;sg-e-apolice-input&quot;).click()"><span>' + (seg.anexo_apolice_url?'✓ Arquivo anexado':'📎 Nenhum arquivo — clique para anexar') + '</span><span style="text-decoration:underline;">' + (seg.anexo_apolice_url?'Trocar':'Anexar') + '</span></div></div>' +
+  '<div class="field" style="margin-bottom:10px;"><label>Senha do arquivo da apólice <span style="font-weight:400;color:var(--gray);">(opcional)</span></label><input id="sg-e-senha" autocomplete="off" value="' + escapeHtml(seg.senha_apolice || "") + '"></div>' +
     '<label>Corretora</label><input id="sg-e-corretora" value="' + escapeHtml(seg.corretora||"") + '"></div>' +
     '<div class="field" style="margin-bottom:10px;"><label>Data (contratação)</label><input type="date" id="sg-e-data" value="' + seg.data + '"></div>' +
     '<div class="field" style="margin-bottom:10px;"><label>Renovação (próxima)</label><input type="date" id="sg-e-renovacao" value="' + seg.renovacao + '"></div>' +
@@ -3985,9 +4010,11 @@ async function opSegSalvarEdicao(id){
   const data = document.getElementById("sg-e-data").value;
   const renovacao = document.getElementById("sg-e-renovacao").value;
   const valor = document.getElementById("sg-e-valor").value.trim();
-  const parcela = document.getElementById("sg-e-parcela").value.trim();
+  const parcela = document.getElementById("sg-e-parcela").value.trim()
+  const senha = document.getElementById("sg-e-senha") ? document.getElementById("sg-e-senha").value.trim() : ""
+  const senhaAtual = (((window.__opSeguros||[]).find(function(x){ return String(x.id) === String(id); })) || {}).senha_apolice || "";
   if(!nome || !data || !renovacao){ toast("Preencha ao menos equipamento, data e renovação."); return; }
-  await sb.from("operacional_seguros").update({ nome:nome, serie:serie, apolice:apolice, corretora:corretora, data:data, renovacao:renovacao, valor:valor, parcela:parcela, anexo_apolice_url: window.__segApoliceUrl || null, atualizado_em: new Date().toISOString() }).eq("id", id);
+  await sb.from("operacional_seguros").update({ nome:nome, serie:serie, apolice:apolice, corretora:corretora, data:data, renovacao:renovacao, valor:valor, parcela:parcela, anexo_apolice_url: window.__segApoliceUrl || null, atualizado_em: new Date().toISOString(), ...(senha !== senhaAtual ? { senha_apolice: senha || null } : {}) }).eq("id", id);
   opFecharModal();
   toast("Seguro atualizado.");
   await carregarSegurosOperacional();
