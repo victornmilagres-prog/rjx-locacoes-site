@@ -5887,6 +5887,95 @@ function ccBlocoAutorizacaoHtml(r){
   }
   return h + '</div>';
 }
+async function ccImgParaDataUrl(src){
+  // reduz a no maximo 1600px e converte em JPEG, para a copia da documentacao nao ficar pesada
+  return await new Promise(function(resolve){
+    const img = new Image();
+    img.onload = function(){
+      try {
+        if(!img.naturalWidth || !img.naturalHeight){ resolve(null); return; }
+        const esc = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+        const c = document.createElement('canvas');
+        c.width = Math.round(img.naturalWidth * esc); c.height = Math.round(img.naturalHeight * esc);
+        const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+        resolve(c.toDataURL('image/jpeg', 0.85));
+      } catch(e){ resolve(null); }
+    };
+    img.onerror = function(){ resolve(null); };
+    img.src = src;
+  });
+}
+async function ccSalvarDossieSnapshot(reg){
+  // Guarda uma copia completa do dossie (parecer + anexos) em espaco privado, para o Victor abrir pela lista de pendentes
+  try {
+    await ccMontarDocFinal();
+    const box = document.getElementById('doc-final');
+    if(!box || !box.innerHTML.trim()) return;
+    await ccAguardarAnexosCarregados(box);
+    const clone = box.cloneNode(true);
+    const imgs = Array.from(clone.querySelectorAll('img'));
+    for(const im of imgs){
+      const src = im.getAttribute('src') || '';
+      if(/^(blob:|data:image)/.test(src)){ const d = await ccImgParaDataUrl(src); if(d) im.setAttribute('src', d); }
+    }
+    const frames = Array.from(clone.querySelectorAll('iframe'));
+    for(const fr of frames){
+      const src = fr.getAttribute('src') || '';
+      if(src.indexOf('blob:') === 0){
+        try {
+          const b = await (await fetch(src)).blob();
+          const d = await new Promise(function(res){ const rd = new FileReader(); rd.onload = function(){ res(rd.result); }; rd.readAsDataURL(b); });
+          fr.setAttribute('src', d);
+        } catch(e){}
+      }
+    }
+    const estilos = Array.from(document.querySelectorAll('style')).map(function(s){ return s.textContent; }).join('\n');
+    const html = '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Dossiê — ' + escapeHtml(reg.cliente_nome || '') + '</title><link rel="stylesheet" href="https://www.rjxlocacoes.com.br/css/style.css"><style>' + estilos + '\nbody{margin:0;background:#fff;}#doc-final{display:block !important;max-width:920px;margin:0 auto;padding:24px;}</style></head><body>' + clone.outerHTML + '</body></html>';
+    const path = reg.id + '.html';
+    const up = await sb.storage.from('dossies').upload(path, new Blob([html], { type: 'text/html' }), { upsert: true, contentType: 'text/html' });
+    if(up.error){ toast('Não consegui anexar a documentação ao pedido: ' + up.error.message); return; }
+    const upd = await sb.from('autorizacoes_cadastro').update({ dossie_path: path }).eq('id', reg.id).select().single();
+    if(!upd.error && ccState.autorizacaoReg && ccState.autorizacaoReg.id === reg.id) ccState.autorizacaoReg = upd.data;
+    ccAtualizarAvisoAutorizacoes();
+  } catch(e){ console.warn('snapshot do dossie falhou', e); }
+}
+async function ccAbrirDossiePedido(path){
+  if(!path){ toast('Esse pedido não tem documentação guardada.'); return; }
+  const win = window.open('', '_blank');
+  if(!win){ toast('O navegador bloqueou a nova aba. Libere pop-ups para esta página.'); return; }
+  win.document.write('<p style="font-family:sans-serif;padding:24px;">Abrindo documentação…</p>');
+  const dl = await sb.storage.from('dossies').download(path);
+  if(dl.error || !dl.data){ win.close(); toast('Não consegui abrir a documentação: ' + (dl.error ? dl.error.message : '')); return; }
+  const texto = await dl.data.text();
+  win.location.href = URL.createObjectURL(new Blob([texto], { type: 'text/html' }));
+}
+async function ccRefrescarAutorizacao(){
+  try {
+    const r0 = ccAvaliar();
+    if(!r0.restricaoFinanceira) return;
+    const q = await sb.from('autorizacoes_cadastro').select('*').eq('chave', r0.chaveAut).order('criado_em', { ascending: false }).limit(1);
+    const reg = (q.data || [])[0];
+    if(reg && (Date.now() - new Date(reg.criado_em).getTime()) <= 30 * 86400000) ccState.autorizacaoReg = reg;
+  } catch(e){}
+}
+async function ccRegistrarDecisaoNoCliente(reg){
+  // Reflete a decisao do Victor na Analise de clientes ativos (cadastros feitos ate 3 dias depois do pedido)
+  try {
+    if(!reg || !reg.documento) return;
+    const dig = function(s){ return String(s || '').replace(/\D/g, ''); };
+    const alvo = dig(reg.documento);
+    const ini = reg.criado_em, fim = new Date(new Date(reg.criado_em).getTime() + 3 * 86400000).toISOString();
+    const q = await sb.from('financeiro_clientes_status').select('id,documento').eq('origem', 'analise').gte('criado_em', ini).lte('criado_em', fim);
+    const ids = (q.data || []).filter(function(c){ return dig(c.documento) === alvo; }).map(function(c){ return c.id; });
+    if(!ids.length) return;
+    const dec = reg.decisao;
+    const patch = (dec === 'liberou' || dec === 'nao')
+      ? { credito_status: dec === 'liberou' ? 'aprovado' : 'reprovado', autorizacao_decisao: dec, autorizacao_por: reg.decidido_por, autorizacao_em: reg.decidido_em, motivo_sistema: reg.motivo }
+      : { credito_status: 'restricao', autorizacao_decisao: null, autorizacao_por: null, autorizacao_em: null, motivo_sistema: reg.motivo };
+    const up = await sb.from('financeiro_clientes_status').update(patch).in('id', ids);
+    if(up.error) toast('A decisão foi salva, mas não consegui atualizar a análise de clientes ativos: ' + up.error.message);
+  } catch(e){ console.warn('registrar decisao no cliente falhou', e); }
+}
 async function ccSincronizarAutorizacao(){
   if(window.__ccSincronizando) return;
   window.__ccSincronizando = true;
@@ -5905,6 +5994,7 @@ async function ccSincronizarAutorizacao(){
       ccAtualizarAvisoAutorizacoes();
     }
     ccState.autorizacaoReg = reg;
+    if(reg.decisao === 'pendente' && !reg.dossie_path && !window.__ccSnapshotPromise) window.__ccSnapshotPromise = ccSalvarDossieSnapshot(reg).finally(function(){ window.__ccSnapshotPromise = null; });
     if(JSON.stringify(reg) !== antes) ccGerarParecer();
     if(reg.decisao === 'pendente'){
       window.__ccAutTimer = setTimeout(function(){ const pc = document.getElementById('parecer-conteudo'); if(pc && pc.style.display === 'block') ccSincronizarAutorizacao(); }, 15000);
@@ -5925,6 +6015,7 @@ async function ccDecidirAutorizacao(decisao){
   const up = await sb.from('autorizacoes_cadastro').update({ decisao: decisao || 'pendente', decidido_por: decisao ? currentUsuario.nome : null, decidido_em: decisao ? new Date().toISOString() : null }).eq('id', reg.id).select().single();
   if(up.error){ toast('Erro ao salvar a decisão: ' + up.error.message); return; }
   ccState.autorizacaoReg = up.data;
+  await ccRegistrarDecisaoNoCliente(up.data);
   ccGerarParecer();
   ccAtualizarAvisoAutorizacoes();
 }
@@ -5949,7 +6040,7 @@ function ccAbrirPendenciasAutorizacao(){
   ov.id = 'aut-modal-overlay';
   ov.style.cssText = 'position:fixed;inset:0;background:rgba(23,19,15,.45);display:flex;align-items:center;justify-content:center;z-index:210;';
   const itens = lista.map(function(p){
-    return '<div style="padding:12px 0;border-bottom:1px solid var(--line);"><div style="font-weight:600;">' + escapeHtml(p.cliente_nome || '') + ' <span style="font-weight:400;color:var(--ink-soft);font-size:12.5px;">· ' + escapeHtml(p.documento || '') + '</span></div><div style="font-size:13px;margin:3px 0;">Equipamento(s): ' + escapeHtml(p.equipamentos || '') + '</div><div style="font-size:13px;color:var(--ink-soft);">Negado pelo sistema — ' + escapeHtml(p.motivo || 'financeiro restritivo') + '</div><div style="font-size:12.5px;color:var(--ink-soft);margin-bottom:8px;">Pedido de ' + escapeHtml(p.solicitante_nome || '') + ' em ' + ccFmtDataHora(p.criado_em) + '</div><div style="display:flex;gap:8px;"><button class="btn btn-primary btn-sm" onclick="ccDecidirPedido(&quot;' + p.id + '&quot;, &quot;liberou&quot;)">Autorizar</button><button class="btn btn-ghost btn-sm" onclick="ccDecidirPedido(&quot;' + p.id + '&quot;, &quot;nao&quot;)">Não autorizar</button></div></div>';
+    return '<div style="padding:12px 0;border-bottom:1px solid var(--line);"><div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;"><div style="font-weight:600;">' + escapeHtml(p.cliente_nome || '') + ' <span style="font-weight:400;color:var(--ink-soft);font-size:12.5px;">· ' + escapeHtml(p.documento || '') + '</span></div>' + (p.dossie_path ? '<button class="btn btn-ghost btn-sm" style="white-space:nowrap;" title="Abrir toda a documentação do cadastro" onclick="ccAbrirDossiePedido(&quot;' + p.dossie_path + '&quot;)">📄 Documentação</button>' : '<span style="font-size:12px;color:var(--ink-soft);white-space:nowrap;">Sem documentação guardada</span>') + '</div><div style="font-size:13px;margin:3px 0;">Equipamento(s): ' + escapeHtml(p.equipamentos || '') + '</div><div style="font-size:13px;color:var(--ink-soft);">Negado pelo sistema — ' + escapeHtml(p.motivo || 'financeiro restritivo') + '</div><div style="font-size:12.5px;color:var(--ink-soft);margin-bottom:8px;">Pedido de ' + escapeHtml(p.solicitante_nome || '') + ' em ' + ccFmtDataHora(p.criado_em) + '</div><div style="display:flex;gap:8px;"><button class="btn btn-primary btn-sm" onclick="ccDecidirPedido(&quot;' + p.id + '&quot;, &quot;liberou&quot;)">Autorizar</button><button class="btn btn-ghost btn-sm" onclick="ccDecidirPedido(&quot;' + p.id + '&quot;, &quot;nao&quot;)">Não autorizar</button></div></div>';
   }).join('');
   ov.innerHTML = '<div class="rjx-modal"><div class="rjx-modal-head"><h3>Autorizações pendentes</h3><button class="rjx-modal-close" onclick="document.getElementById(&quot;aut-modal-overlay&quot;).remove()">✕</button></div><div class="rjx-modal-body">' + (itens || '<p class="cardsub">Nenhum pedido pendente.</p>') + '</div><div class="rjx-modal-foot"><div></div><div class="right-group"><button class="btn btn-ghost" onclick="document.getElementById(&quot;aut-modal-overlay&quot;).remove()">Fechar</button></div></div></div>';
   document.body.appendChild(ov);
@@ -5961,8 +6052,9 @@ async function ccDecidirPedido(id, decisao){
     ? 'Autorizar a locação de ' + (p ? p.equipamentos : '') + ' para ' + (p ? p.cliente_nome : '') + '?'
     : 'Registrar que a locação NÃO foi autorizada para ' + (p ? p.cliente_nome : '') + '?';
   if(!confirm(pergunta)) return;
-  const up = await sb.from('autorizacoes_cadastro').update({ decisao: decisao, decidido_por: currentUsuario.nome, decidido_em: new Date().toISOString() }).eq('id', id);
+  const up = await sb.from('autorizacoes_cadastro').update({ decisao: decisao, decidido_por: currentUsuario.nome, decidido_em: new Date().toISOString() }).eq('id', id).select().single();
   if(up.error){ toast('Erro ao salvar a decisão: ' + up.error.message); return; }
+  await ccRegistrarDecisaoNoCliente(up.data);
   toast(decisao === 'liberou' ? 'Autorização registrada.' : 'Não autorização registrada.');
   await ccAtualizarAvisoAutorizacoes();
 }
@@ -6028,6 +6120,8 @@ function ccToggleFinalize(){
 }
 
 async function ccConfirmarFinalizar(){
+  if(window.__ccSnapshotPromise) await window.__ccSnapshotPromise
+  await ccRefrescarAutorizacao()
   const vencConselhoIso = document.getElementById('fz-venc-conselho').value;
   const ehEsteticistaFinal = document.getElementById('conselho-tipo').value.indexOf('Esteticista') === 0;
   if(!vencConselhoIso && !ccState.conselhoCarteiraDispensada && !ehEsteticistaFinal){
@@ -6049,6 +6143,10 @@ async function ccConfirmarFinalizar(){
     conselho_ativo: ccState.conselhoAtivo,
     conselho_vencimento: vencConselhoIso || null,
     credito_status: creditoStatus,
+  autorizacao_decisao: r.autorizacao ? r.autorizacao.decisao : null,
+  autorizacao_por: r.autorizacao ? r.autorizacao.por : null,
+  autorizacao_em: r.autorizacao ? r.autorizacao.em : null,
+  motivo_sistema: r.restricaoFinanceira ? (r.motivoSistema || null) : null,
     criado_por: currentUsuario.id
   };
 
@@ -6079,7 +6177,7 @@ function fcsVencimentoInfo(iso){
   return { cls:'status-ok', label:'Válido', venc:vencTxt + ' · faltam ' + meses + ' meses' };
 }
 
-const FCS_CREDITO_LABEL = { aprovado:['status-ok','Aprovado'], restricao:['status-wait','Aprovação com restrição'], reprovado:['status-alert','Reprovado'] };
+const FCS_CREDITO_LABEL = { aprovado:['status-ok','Aprovado'], restricao:['status-wait','Aprovação com restrição'], reprovado:['status-alert','Negado'] };
 
 let __fcsLista = [];
 async function fcsRenderPainel(){
@@ -6103,7 +6201,10 @@ function fcsMontarHtml(filtro){
     cardsHtml = lista.map(function(c){
       const alvaraInfo = c.tipo === 'PJ' ? (c.alvara_ativo === false ? { cls:'status-alert', label:'Irregular', venc: c.alvara_vencimento ? 'Venceu/irregular em <b>' + opDataBR(c.alvara_vencimento) + '</b>' : '' } : fcsVencimentoInfo(c.alvara_vencimento)) : null;
       const conselhoInfo = fcsVencimentoInfo(c.conselho_vencimento);
-      const creditoInfo = FCS_CREDITO_LABEL[c.credito_status] || ['status-wait','—'];
+      let creditoInfo = FCS_CREDITO_LABEL[c.credito_status] || ['status-wait','—']
+  if(c.autorizacao_decisao === 'liberou') creditoInfo = ['status-ok','Negado pelo sistema — aprovado pelo Victor']
+  else if(c.autorizacao_decisao === 'nao') creditoInfo = ['status-alert','Negado — negado pelo Victor']
+  const creditoExtra = c.autorizacao_decisao ? '<div class="venc">' + (c.motivo_sistema ? 'Motivo: ' + escapeHtml(c.motivo_sistema) + ' · ' : '') + (c.autorizacao_decisao === 'liberou' ? 'Autorizado' : 'Não autorizado') + ' por ' + escapeHtml(c.autorizacao_por || 'Victor') + (c.autorizacao_em ? ' em ' + ccFmtDataHora(c.autorizacao_em) : '') + '</div>' : '';
       const origemLabel = c.origem === 'manual' ? 'Cadastro manual' : 'Veio da análise';
       const dataLabel = c.criado_em ? new Date(c.criado_em).toLocaleDateString('pt-BR') : '';
 
@@ -6116,7 +6217,7 @@ function fcsMontarHtml(filtro){
         '<div class="fcs-grid">' +
         (alvaraInfo ? '<div class="fcs-item"><div class="lbl">Alvará sanitário</div><span class="status-pill ' + alvaraInfo.cls + '"><span class="dot"></span>' + alvaraInfo.label + '</span><div class="venc">' + alvaraInfo.venc + '</div></div>' : '<div class="fcs-item"><div class="lbl">Alvará sanitário</div><span class="status-pill status-info"><span class="dot"></span>N/A (pessoa física)</span></div>') +
         '<div class="fcs-item"><div class="lbl">Carteira do conselho</div><span class="status-pill ' + conselhoInfo.cls + '"><span class="dot"></span>' + conselhoInfo.label + '</span><div class="venc">' + conselhoInfo.venc + '</div></div>' +
-        '<div class="fcs-item"><div class="lbl">Análise de crédito</div><span class="status-pill ' + creditoInfo[0] + '"><span class="dot"></span>' + creditoInfo[1] + '</span></div>' +
+        '<div class="fcs-item"><div class="lbl">Análise de crédito</div><span class="status-pill ' + creditoInfo[0] + '"><span class="dot"></span>' + creditoInfo[1] + '</span>' + creditoExtra + '</div>' +
         '</div></div>';
     }).join('');
   }
